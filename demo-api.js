@@ -2,6 +2,7 @@
 export function createDemoApi(seed) {
   const data = { lessons: [], items: [], slots: [], people: [] };
   const blobs = {};
+  const logs = [];
   let user = null;
   let authCb = () => {};
   seed = seed || { lessons: [], slots: [], people: [], officialItems: [], text: {} };
@@ -47,6 +48,8 @@ export function createDemoApi(seed) {
       s.signups[email] = name;
     },
     async cancel(slotId, email) { delete find('slots', slotId).signups[email]; },
+    async log(e) { logs.unshift({ id: 'g' + logs.length, ...e }); },
+    async listLog() { return later([...logs]); },
     async setDoc(n, id, d) { data[n] = data[n].filter((x) => x.id !== id).concat([{ id, ...d }]); },
     async deleteDoc(n, id) { data[n] = data[n].filter((x) => x.id !== id); },
     async batchSet(n, rows) { for (const [id, d] of rows) await this.setDoc(n, id, d); },

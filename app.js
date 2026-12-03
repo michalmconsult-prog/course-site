@@ -47,6 +47,18 @@ const canEdit = (it) => S.admin || (it.uploaderEmail && it.uploaderEmail === me(
 const isPast = (l) => l.date < todayIso();
 const norm = (s) => String(s || '').normalize('NFC').replace(/[֑-ׇ]/g, '').replace(/[ךםןףץ]/g, (c) => ({ 'ך': 'כ', 'ם': 'מ', 'ן': 'נ', 'ף': 'פ', 'ץ': 'צ' }[c])).replace(/[״"'׳`]/g, '').replace(/\s+/g, ' ').toLowerCase();
 
+// ---------------------------------------------------------------- יומן פעילות
+const where = (lid) => (lid === 'course' ? 'בחומרי הקורס הכלליים' : `בשיעור ${lessonById(lid)?.num ?? ''}`);
+function describeItem(verb, it) {
+  const art = it.articleKey ? ` למאמר "${articleTitle(it.articleKey)}"` : '';
+  const how = it.kind === 'link' ? ' (קישור)' : it.kind === 'text' ? ' (טקסט)' : it.fileName ? ` (קובץ: ${it.fileName})` : '';
+  return `${verb} ${TYPES[it.type] || ''} "${it.title}"${art} ${where(it.lessonId)}${how}`;
+}
+function logAct(action, text, extra = {}) {
+  if (!S.user) return;
+  api.log({ at: Date.now(), email: me(), name: myName(), action, text, ...extra }).catch((e) => console.warn('log', e));
+}
+
 function toast(msg) {
   const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg;
   document.body.appendChild(t); setTimeout(() => t.remove(), 2600);
@@ -84,6 +96,8 @@ api.onAuth(async (u) => {
     try { await reload(); } catch (e) { if (/permission|insufficient/i.test(e.code || e.message)) return renderDenied(); throw e; }
     if (S.person && !S.person.access) return renderDenied();
     S.admin = !S.person || !!S.person.admin;
+    const k = 'logged-in-' + u.email;
+    try { if (!sessionStorage.getItem(k)) { sessionStorage.setItem(k, '1'); logAct('login', 'כניסה למערכת'); } } catch { logAct('login', 'כניסה למערכת'); }
     route();
   } catch (e) { console.error(e); $app.innerHTML = `<div class="empty" style="padding-top:20vh">שגיאה בטעינה: ${esc(e.message)}</div>`; }
 });
@@ -378,7 +392,7 @@ function pagePeople() {
 
 // ---------------------------------------------------------------- ניהול
 function pageAdmin(tab) {
-  const tabs = [['people', 'משתתפים והרשאות'], ['import', 'טעינת נתונים וקבצים'], ['lessons', 'עריכת שיעורים']];
+  const tabs = [['people', 'משתתפים והרשאות'], ['log', 'יומן פעילות'], ['import', 'טעינת נתונים וקבצים'], ['lessons', 'עריכת שיעורים']];
   let body = '';
   if (tab === 'people') {
     const ppl = [...S.data.people].sort((a, b) => (a.role === b.role ? a.name.localeCompare(b.name, 'he') : a.role === 'staff' ? 1 : -1));
@@ -388,6 +402,8 @@ function pageAdmin(tab) {
       <td class="hide-sm" dir="ltr" style="text-align:right">${esc(p.email) || '<span class="muted">חסר מייל</span>'}</td>
       <td>${p.access ? '✅' : '—'}</td><td>${p.admin ? '⭐' : ''}</td>
       <td><button class="btn sm ghost" data-act="editperson" data-id="${esc(p.id)}">עריכה</button></td></tr>`).join('')}</tbody></table></div>`;
+  } else if (tab === 'log') {
+    body = '<div id="logview"><div class="empty">טוען את היומן…</div></div>';
   } else if (tab === 'import') {
     const status = OFFICIAL_FILES.map((f) => ({ f, it: S.data.items.find((i) => i.id === f.key) }));
     const done = status.filter((x) => x.it?.storagePath).length;
@@ -405,9 +421,45 @@ function pageAdmin(tab) {
       <td><button class="btn sm ghost" data-act="editlesson" data-id="${l.id}">עריכה</button></td></tr>`).join('')}</tbody></table>
       <button class="btn sm" data-act="editlesson" style="margin-top:12px">+ הוספת מפגש</button></div>`;
   }
-  setTimeout(() => tab === 'import' && mountOfficialDrop(), 0);
+  setTimeout(() => { if (tab === 'import') mountOfficialDrop(); if (tab === 'log') mountLog(); }, 0);
   return `<h1>ניהול</h1><div class="filters" style="margin:10px 0 16px">${tabs.map(([k, t]) => `<a class="btn sm ${k === tab ? 'primary' : ''}" href="#/admin/${k}">${t}</a>`).join('')}</div>${body}`;
 }
+const ACTIONS = { login: 'כניסה', upload: 'העלאה', edit: 'עדכון', delete: 'מחיקה', signup: 'הרשמה', cancel: 'ביטול הרשמה', admin: 'ניהול' };
+const ACT_CHIP = { login: '', upload: 't-summary', edit: 't-analysis', delete: 't-presentation', signup: 't-documentation', cancel: 't-feedback', admin: 't-podcast' };
+async function mountLog() {
+  const box = document.getElementById('logview');
+  if (!box) return;
+  let rows;
+  try { rows = await api.listLog(); } catch (e) { box.innerHTML = `<div class="empty">לא ניתן לטעון את היומן: ${esc(e.code === 'permission-denied' ? 'צריך לעדכן את כללי Firestore' : e.message)}</div>`; return; }
+  const f = S.filters.log || (S.filters.log = { who: '', act: '', q: '' });
+  const fmt = (ts) => new Date(ts).toLocaleString('he-IL', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const ppl = S.data.people.filter((p) => p.access && p.email).sort((a, b) => a.name.localeCompare(b.name, 'he'));
+  const last = {}; rows.forEach((r) => { if (r.action === 'login' && !last[r.email]) last[r.email] = r.at; });
+  const week = Date.now() - 7 * 864e5;
+  const activeWeek = ppl.filter((p) => last[p.email] && last[p.email] > week).length;
+  const never = ppl.filter((p) => !last[p.email]);
+  const draw = () => {
+    const nq = norm(f.q);
+    const shown = rows.filter((r) => (!f.who || r.email === f.who) && (!f.act || r.action === f.act) && (!nq || norm(r.text + ' ' + r.name).includes(nq)));
+    box.querySelector('#logrows').innerHTML = shown.slice(0, 400).map((r) => `<tr><td class="small" style="white-space:nowrap">${fmt(r.at)}</td><td><b>${esc(r.name || r.email)}</b></td>
+      <td><span class="chip ${ACT_CHIP[r.action] || ''}">${ACTIONS[r.action] || esc(r.action)}</span></td><td>${esc(r.text)}${r.lessonId && r.lessonId !== 'course' ? ` <a class="small" href="#/lesson/${esc(r.lessonId)}">לשיעור</a>` : ''}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">אין רשומות</td></tr>';
+    box.querySelector('#logcount').textContent = `${shown.length} רשומות`;
+  };
+  box.innerHTML = `<div class="grid g2" style="margin-bottom:16px">
+    <div class="card"><h3>כניסה אחרונה של כל משתתף</h3><div class="kpi" style="margin-bottom:10px"><div><b>${activeWeek}/${ppl.length}</b>נכנסו בשבוע האחרון</div><div><b>${never.length}</b>עוד לא נכנסו</div></div>
+      <details><summary class="small">פירוט</summary><table class="t small">${ppl.map((p) => `<tr><td>${esc(p.name)}</td><td class="muted">${last[p.email] ? fmt(last[p.email]) : 'עוד לא נכנס/ה'}</td></tr>`).join('')}</table></details></div>
+    <div class="card"><h3>סינון</h3>
+      <select class="i" id="lwho" style="margin-bottom:8px"><option value="">כל המשתתפים</option>${ppl.map((p) => `<option value="${esc(p.email)}">${esc(p.name)}</option>`).join('')}</select>
+      <div class="two"><select class="i" id="lact"><option value="">כל הפעולות</option>${Object.entries(ACTIONS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>
+      <input class="i" id="lq" placeholder="חיפוש בפירוט"></div></div></div>
+    <div class="card"><div class="row spread" style="margin-bottom:6px"><span class="muted small" id="logcount"></span><span class="muted small">כניסה נרשמת פעם אחת בכל פתיחה של האתר</span></div>
+    <table class="t"><thead><tr><th>מתי</th><th>מי</th><th>פעולה</th><th>פירוט</th></tr></thead><tbody id="logrows"></tbody></table></div>`;
+  const w = box.querySelector('#lwho'), a = box.querySelector('#lact'), q = box.querySelector('#lq');
+  w.value = f.who; a.value = f.act; q.value = f.q;
+  w.onchange = () => { f.who = w.value; draw(); }; a.onchange = () => { f.act = a.value; draw(); }; q.oninput = () => { f.q = q.value; draw(); };
+  draw();
+}
+
 function mountOfficialDrop() {
   const drop = document.getElementById('offdrop'), input = document.getElementById('offfiles');
   if (!drop) return;
@@ -416,6 +468,7 @@ function mountOfficialDrop() {
     log.classList.remove('hidden'); prog.classList.remove('hidden');
     try {
       await uploadOfficialFiles(api, [...files], (m) => { log.textContent += m + '\n'; log.scrollTop = 1e9; }, (f, p) => (prog.firstElementChild.style.width = Math.round(p * 100) + '%'));
+      logAct('admin', `טעינת ${files.length} קבצים רשמיים`);
       await reload(); toast('הקבצים נטענו');
     } catch (e) { log.textContent += 'שגיאה: ' + e.message + '\n'; }
   };
@@ -487,11 +540,12 @@ function uploadModal({ lesson, article, item } = {}) {
       btn.disabled = true;
       const prog = m.querySelector('#upprog');
       try {
-        if (edit) await api.updateItem(d.id, rec);
+        if (edit) { await api.updateItem(d.id, rec); logAct('edit', describeItem('עדכון', { ...d, ...rec }), { itemId: d.id, lessonId: rec.lessonId }); }
         else {
           Object.assign(rec, { uploaderEmail: me(), uploaderName: myName(), uploaderUid: S.user.uid, official: false });
           if (file) prog.classList.remove('hidden');
-          await api.addItem(rec, kind === 'file' ? file : null, (p) => (prog.firstElementChild.style.width = Math.round(p * 100) + '%'));
+          const added = await api.addItem(rec, kind === 'file' ? file : null, (p) => (prog.firstElementChild.style.width = Math.round(p * 100) + '%'));
+          logAct('upload', describeItem('הוספת', added), { itemId: added.id, lessonId: rec.lessonId });
         }
         await reload(); close(); route(); toast(edit ? 'נשמר' : 'הועלה, תודה!');
       } catch (e) { console.error(e); btn.disabled = false; toast('שגיאה: ' + e.message); }
@@ -520,10 +574,12 @@ function personModal(p) {
       if (p && p.id !== id && S.data.people.some((x) => x.id === id)) return toast('כבר קיים אדם עם המייל הזה');
       await api.setDoc('people', id, rec);
       if (p && p.id !== id) await api.deleteDoc('people', p.id);
+      const changes = p ? ['name', 'phone', 'email', 'access', 'admin', 'role'].filter((f) => p[f] !== rec[f]).map((f) => ({ name: 'שם', phone: 'טלפון', email: 'מייל', access: 'גישה', admin: 'ניהול', role: 'תפקיד' }[f])) : [];
+      logAct('admin', p ? `עדכון פרטי ${rec.name}${changes.length ? ' (' + changes.join(', ') + ')' : ''}${p.access && !rec.access ? ' · הגישה נחסמה' : ''}` : `הוספת ${rec.name} לרשימה${rec.access ? ' עם גישה' : ''}`);
       await reload(); close(); route(); toast('נשמר');
     };
     const del = m.querySelector('#pdel');
-    if (del) del.onclick = async () => { if (!confirm(`למחוק את ${d.name}? הגישה שלו/ה תיחסם.`)) return; await api.deleteDoc('people', p.id); await reload(); close(); route(); };
+    if (del) del.onclick = async () => { if (!confirm(`למחוק את ${d.name}? הגישה שלו/ה תיחסם.`)) return; await api.deleteDoc('people', p.id); logAct('admin', `הסרת ${d.name} מהרשימה`); await reload(); close(); route(); };
   });
 }
 function slotModal(s) {
@@ -537,10 +593,11 @@ function slotModal(s) {
     m.querySelectorAll('[data-rm]').forEach((b) => (b.onclick = () => { delete signups[b.dataset.rm]; b.parentElement.remove(); }));
     m.querySelector('#ssave').onclick = async () => {
       const { id, ...rest } = s;
+      logAct('admin', `עריכת שיבוץ ${s.label} ${where(s.lessonId)}`);
       await api.setDoc('slots', id, { ...rest, fixed: m.querySelector('[name=fixed]').value.split('\n').map((x) => x.trim()).filter(Boolean), capacity: Math.max(1, +m.querySelector('[name=cap]').value || 1), signups });
       await reload(); close(); route(); toast('נשמר');
     };
-    m.querySelector('#sdel').onclick = async () => { if (!confirm('למחוק את השיבוץ?')) return; await api.deleteDoc('slots', s.id); await reload(); close(); route(); };
+    m.querySelector('#sdel').onclick = async () => { if (!confirm('למחוק את השיבוץ?')) return; await api.deleteDoc('slots', s.id); logAct('admin', `מחיקת שיבוץ ${s.label} ${where(s.lessonId)}`); await reload(); close(); route(); };
   });
 }
 function lessonModal(l) {
@@ -563,6 +620,7 @@ function lessonModal(l) {
       if (!rec.date || !rec.topics.length) return toast('חסר תאריך או נושא');
       const id = l?.id || (noMeeting ? 'X' + rec.date : 'L' + String(num).padStart(2, '0'));
       await api.setDoc('lessons', id, rec);
+      logAct('admin', `${l ? 'עריכת' : 'הוספת'} ${rec.noMeeting ? 'תאריך ללא מפגש' : 'שיעור ' + (rec.num || '')} (${fmtDate(rec.date, false)})`);
       await reload(); close(); route(); toast('נשמר');
     };
   });
@@ -581,7 +639,7 @@ document.addEventListener('click', async (e) => {
     else if (act === 'edit') uploadModal({ item });
     else if (act === 'del') {
       if (!confirm(`למחוק את "${item.title}"?`)) return;
-      await api.deleteItem(item); await reload(); route(); toast('נמחק');
+      await api.deleteItem(item); logAct('delete', describeItem('מחיקת', item), { itemId: item.id, lessonId: item.lessonId }); await reload(); route(); toast('נמחק');
     } else if (act === 'copytext') copy(item.text, 'הטקסט הועתק');
     else if (act === 'open' || act === 'dl') {
       if (item.kind === 'link') return window.open(item.url, '_blank', 'noopener');
@@ -594,11 +652,15 @@ document.addEventListener('click', async (e) => {
       if (inline) { S.open[id] = { url }; rerenderItem(id); } else w.location.href = url;
     } else if (act === 'signup') {
       el.disabled = true;
-      await api.signup(el.dataset.slot, me(), myName()).catch((err) => toast(err.message === 'full' ? 'המקום כבר נתפס' : 'שגיאה: ' + err.message));
-      await reload(); route(); toast('נרשמת ✓');
+      const s = S.data.slots.find((x) => x.id === el.dataset.slot);
+      let ok = true;
+      await api.signup(s.id, me(), myName()).catch((err) => { ok = false; toast(err.message === 'full' ? 'המקום כבר נתפס' : 'שגיאה: ' + err.message); });
+      if (ok) logAct('signup', `הרשמה ל${s.label} ${where(s.lessonId)}`);
+      await reload(); route(); if (ok) toast('נרשמת ✓');
     } else if (act === 'cancel') {
       if (!confirm('לבטל את ההרשמה?')) return;
-      await api.cancel(el.dataset.slot, me()); await reload(); route(); toast('ההרשמה בוטלה');
+      const s = S.data.slots.find((x) => x.id === el.dataset.slot);
+      await api.cancel(s.id, me()); logAct('cancel', `ביטול הרשמה ל${s.label} ${where(s.lessonId)}`); await reload(); route(); toast('ההרשמה בוטלה');
     } else if (act === 'editslot') slotModal(S.data.slots.find((s) => s.id === el.dataset.slot));
     else if (act === 'lfilter') { const lid = location.hash.split('/')[2]; S.filters['lesson-' + lid] = el.dataset.v; route(); }
     else if (act === 'stype') { const t = S.filters.search.types; const v = el.dataset.v; S.filters.search.types = t.includes(v) ? t.filter((x) => x !== v) : [...t, v]; el.classList.toggle('on'); runSearch(); }
@@ -615,6 +677,7 @@ document.addEventListener('click', async (e) => {
         try {
           const seed = JSON.parse(await inp.files[0].text());
           await runSeedImport(api, seed, (m) => (log.textContent += m + '\n'));
+          logAct('admin', 'טעינת נתוני פתיחה');
           await reload(); toast('נתוני הפתיחה נטענו'); setTimeout(() => route(), 1200);
         } catch (err) { log.textContent += 'שגיאה: ' + err.message + '\n'; el.disabled = false; }
       };

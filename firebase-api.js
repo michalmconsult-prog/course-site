@@ -83,6 +83,12 @@ export function createFirebaseApi(config) {
     },
 
     // ---------- ניהול ----------
+    // ---------- יומן פעילות ----------
+    log: (entry) => F.addDoc(col('log'), entry),
+    async listLog(n = 1500) {
+      const q = F.query(col('log'), F.orderBy('at', 'desc'), F.limit(n));
+      return (await F.getDocs(q)).docs.map((d) => ({ id: d.id, ...d.data() }));
+    },
     setDoc: (n, id, data) => F.setDoc(ref(n, id), data),
     deleteDoc: (n, id) => F.deleteDoc(ref(n, id)),
     async batchSet(n, rows) {
