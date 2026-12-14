@@ -54,10 +54,16 @@ function describeItem(verb, it) {
   const how = it.kind === 'link' ? ' (קישור)' : it.kind === 'text' ? ' (טקסט)' : it.fileName ? ` (קובץ: ${it.fileName})` : '';
   return `${verb} ${TYPES[it.type] || ''} "${it.title}"${art} ${where(it.lessonId)}${how}`;
 }
+// כניסות ופעולות על רשימת המשתתפים נשארות פרטיות (רק מנהלים). כל השאר גלוי לכל המשתתפים.
 function logAct(action, text, extra = {}) {
   if (!S.user) return;
-  api.log({ at: Date.now(), email: me(), name: myName(), action, text, ...extra }).catch((e) => console.warn('log', e));
+  const { private: priv, ...rest } = extra;
+  const pub = action !== 'login' && !priv;
+  api.log({ at: Date.now(), email: me(), name: myName(), action, text, pub, ...rest }).catch((e) => console.warn('log', e));
 }
+// רשומות ישנות מלפני השינוי: מה מהן מותר להציג לכולם
+const PEOPLE_ADMIN = /^(עדכון פרטי |הסרת .+ מהרשימה|הוספת .+ לרשימה)/;
+const isPublicEntry = (r) => r.action !== 'login' && !(r.action === 'admin' && PEOPLE_ADMIN.test(r.text || ''));
 
 function toast(msg) {
   const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg;
@@ -96,6 +102,14 @@ api.onAuth(async (u) => {
     try { await reload(); } catch (e) { if (/permission|insufficient/i.test(e.code || e.message)) return renderDenied(); throw e; }
     if (S.person && !S.person.access) return renderDenied();
     S.admin = !S.person || !!S.person.admin;
+    // מתי המשתמש/ת ביקר/ה לאחרונה, כדי לסמן בדף הבית מה חדש מאז
+    S.lastSeen = 0;
+    try {
+      const sk = 'seen-' + u.email, ss = 'seen-session-' + u.email;
+      const prev = sessionStorage.getItem(ss) ?? localStorage.getItem(sk) ?? '0';
+      sessionStorage.setItem(ss, prev); localStorage.setItem(sk, String(Date.now()));
+      S.lastSeen = +prev || 0;
+    } catch { S.lastSeen = Date.now() - 7 * 864e5; }
     const k = 'logged-in-' + u.email;
     try { if (!sessionStorage.getItem(k)) { sessionStorage.setItem(k, '1'); logAct('login', 'כניסה למערכת'); } } catch { logAct('login', 'כניסה למערכת'); }
     route();
@@ -123,7 +137,7 @@ function renderDenied() {
 // ---------------------------------------------------------------- ניתוב
 function route() {
   const [, page = '', a = '', b = ''] = (location.hash || '#/').split('/');
-  const nav = [['', 'בית'], ['lessons', 'שיעורים'], ['search', 'חיפוש'], ['signups', 'שיבוצים'], ['people', 'אנשי קשר']];
+  const nav = [['', 'בית'], ['lessons', 'שיעורים'], ['search', 'חיפוש'], ['signups', 'שיבוצים'], ['activity', 'פעילות'], ['people', 'אנשי קשר']];
   if (S.admin) nav.push(['admin', 'ניהול']);
   const active = page === 'lesson' ? 'lessons' : page;
   let body;
@@ -132,6 +146,7 @@ function route() {
   else if (page === 'search') body = pageSearch();
   else if (page === 'signups') body = pageSignups(a || 'co');
   else if (page === 'people') body = pagePeople();
+  else if (page === 'activity') body = '<h1>פעילות במערכת</h1><p class="sub">מה הועלה, עודכן ונמחק, ומי נרשם לשיבוצים.</p><div id="logview"><div class="empty">טוען…</div></div>';
   else if (page === 'admin' && S.admin) body = pageAdmin(a || 'people');
   else body = pageHome();
   $app.innerHTML = `${DEMO ? '<div class="demo-bar">מצב הדגמה: שינויים לא נשמרים, ואין עדיין קבצים אמיתיים. המערכת תעבוד באמת אחרי חיבור ל-Firebase.</div>' : ''}
@@ -141,6 +156,8 @@ function route() {
     <div class="me">${S.user.photo ? `<img src="${esc(S.user.photo)}" alt="" referrerpolicy="no-referrer">` : ''}<span class="hide-sm">${esc(myName())}</span><button data-act="signout">יציאה</button></div>
   </div></header><main>${body}</main>`;
   if (page === 'search') mountSearch();
+  if (page === 'activity') mountLog(false);
+  if (!['lessons', 'lesson', 'search', 'signups', 'people', 'activity', 'admin'].includes(page) || (page === 'admin' && !S.admin)) mountHomeFeed();
   window.scrollTo(0, 0);
 }
 
@@ -165,6 +182,7 @@ function pageHome() {
         <div class="items" style="margin-top:12px">${recent.length ? recent.map((i) => itemHtml(i, true)).join('') : '<div class="empty">עוד לא הועלו תקצירים או פודקאסטים. אפשר להיות הראשונים.</div>'}</div></div>
     </div>
     <div class="stack">
+      <div class="card" id="homefeed"><div class="row spread"><h2 style="margin:0">מה חדש</h2><a class="small" href="#/activity">לכל הפעילות</a></div><div class="empty">טוען…</div></div>
       <div class="card"><h2>השיבוצים שלי</h2>${mine.length ? mine.map(({ s, l }) => `<div class="slot"><div><b>${esc(s.label)}</b><div class="small muted">שיעור ${l.num} · ${fmtDate(l.date)}</div></div><a class="btn sm" href="#/lesson/${l.id}">לשיעור</a></div>`).join('') : '<div class="empty">אין שיבוצים על שמך עדיין.</div>'}
         <div class="row" style="margin-top:10px"><a class="btn sm" href="#/signups/individual">להרשמה להנחיה אישית</a><a class="btn sm" href="#/signups/refreshments">כיבוד ותיעוד</a></div></div>
       <div class="card"><h2>הקורס במספרים</h2><div class="kpi">
@@ -421,18 +439,44 @@ function pageAdmin(tab) {
       <td><button class="btn sm ghost" data-act="editlesson" data-id="${l.id}">עריכה</button></td></tr>`).join('')}</tbody></table>
       <button class="btn sm" data-act="editlesson" style="margin-top:12px">+ הוספת מפגש</button></div>`;
   }
-  setTimeout(() => { if (tab === 'import') mountOfficialDrop(); if (tab === 'log') mountLog(); }, 0);
+  setTimeout(() => { if (tab === 'import') mountOfficialDrop(); if (tab === 'log') mountLog(true); }, 0);
   return `<h1>ניהול</h1><div class="filters" style="margin:10px 0 16px">${tabs.map(([k, t]) => `<a class="btn sm ${k === tab ? 'primary' : ''}" href="#/admin/${k}">${t}</a>`).join('')}</div>${body}`;
 }
 const ACTIONS = { login: 'כניסה', upload: 'העלאה', edit: 'עדכון', delete: 'מחיקה', signup: 'הרשמה', cancel: 'ביטול הרשמה', admin: 'ניהול' };
 const ACT_CHIP = { login: '', upload: 't-summary', edit: 't-analysis', delete: 't-presentation', signup: 't-documentation', cancel: 't-feedback', admin: 't-podcast' };
-async function mountLog() {
+const fmtWhen = (ts) => new Date(ts).toLocaleString('he-IL', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' });
+const logErr = (e) => `<div class="empty">לא ניתן לטעון את הפעילות: ${esc(e.code === 'permission-denied' ? 'צריך לעדכן את כללי Firestore' : e.message)}</div>`;
+const lessonLink = (r) => (r.lessonId && r.lessonId !== 'course' ? ` <a class="small" href="#/lesson/${esc(r.lessonId)}">לשיעור</a>` : '');
+// רשומות ישנות בלי סימון pub: המנהלת מסמנת אותן פעם אחת כשהיא פותחת את היומן
+async function backfillPub(rows) {
+  const todo = rows.filter((r) => r.pub === undefined).map((r) => [r.id, isPublicEntry(r)]);
+  if (!todo.length) return;
+  try { await api.markLogPub(todo); todo.forEach(([id, p]) => (rows.find((r) => r.id === id).pub = p)); } catch (e) { console.warn('backfill', e); }
+}
+async function mountHomeFeed() {
+  const box = document.getElementById('homefeed');
+  if (!box) return;
+  const head = box.firstElementChild.outerHTML;
+  let rows;
+  try { rows = await api.listPublicLog(); } catch (e) { box.innerHTML = head + logErr(e); return; }
+  if (!document.body.contains(box)) return;
+  const fresh = rows.filter((r) => r.at > S.lastSeen && r.email !== me());
+  const show = fresh.length ? fresh.slice(0, 8) : rows.slice(0, 5);
+  const line = (r) => `<div class="feed-row${fresh.includes(r) ? ' new' : ''}"><div><b>${esc(r.name || r.email)}</b> <span class="chip ${ACT_CHIP[r.action] || ''}">${ACTIONS[r.action] || esc(r.action)}</span><div class="small">${esc(r.text)}${lessonLink(r)}</div></div><span class="small muted" style="white-space:nowrap">${fmtWhen(r.at)}</span></div>`;
+  const note = fresh.length
+    ? `<p class="small" style="margin:8px 0 4px"><span class="chip t-summary">${fresh.length === 1 ? 'עדכון חדש אחד' : fresh.length + ' עדכונים חדשים'}</span> מאז ${S.lastSeen ? 'הביקור הקודם שלך' : 'תחילת הדרך'}</p>`
+    : `<p class="small muted" style="margin:8px 0 4px">אין חדש מאז הביקור הקודם שלך. הפעילות האחרונה:</p>`;
+  box.innerHTML = head + (rows.length ? note + show.map(line).join('') + (fresh.length > 8 ? `<a class="small" href="#/activity">ועוד ${fresh.length - 8}…</a>` : '') : '<div class="empty">עוד אין פעילות.</div>');
+}
+async function mountLog(full) {
   const box = document.getElementById('logview');
   if (!box) return;
   let rows;
-  try { rows = await api.listLog(); } catch (e) { box.innerHTML = `<div class="empty">לא ניתן לטעון את היומן: ${esc(e.code === 'permission-denied' ? 'צריך לעדכן את כללי Firestore' : e.message)}</div>`; return; }
+  try { rows = full ? await api.listLog() : await api.listPublicLog(); } catch (e) { box.innerHTML = logErr(e); return; }
+  if (full) backfillPub(rows);
+  if (!document.body.contains(box)) return;
   const f = S.filters.log || (S.filters.log = { who: '', act: '', q: '' });
-  const fmt = (ts) => new Date(ts).toLocaleString('he-IL', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const fmt = fmtWhen;
   const ppl = S.data.people.filter((p) => p.access && p.email).sort((a, b) => a.name.localeCompare(b.name, 'he'));
   const last = {}; rows.forEach((r) => { if (r.action === 'login' && !last[r.email]) last[r.email] = r.at; });
   const week = Date.now() - 7 * 864e5;
@@ -442,17 +486,19 @@ async function mountLog() {
     const nq = norm(f.q);
     const shown = rows.filter((r) => (!f.who || r.email === f.who) && (!f.act || r.action === f.act) && (!nq || norm(r.text + ' ' + r.name).includes(nq)));
     box.querySelector('#logrows').innerHTML = shown.slice(0, 400).map((r) => `<tr><td class="small" style="white-space:nowrap">${fmt(r.at)}</td><td><b>${esc(r.name || r.email)}</b></td>
-      <td><span class="chip ${ACT_CHIP[r.action] || ''}">${ACTIONS[r.action] || esc(r.action)}</span></td><td>${esc(r.text)}${r.lessonId && r.lessonId !== 'course' ? ` <a class="small" href="#/lesson/${esc(r.lessonId)}">לשיעור</a>` : ''}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">אין רשומות</td></tr>';
+      <td><span class="chip ${ACT_CHIP[r.action] || ''}">${ACTIONS[r.action] || esc(r.action)}</span></td><td>${esc(r.text)}${lessonLink(r)}${full && r.pub === false ? ' <span class="small muted" title="רק מנהלים רואים">🔒</span>' : ''}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">אין רשומות</td></tr>';
     box.querySelector('#logcount').textContent = `${shown.length} רשומות`;
   };
-  box.innerHTML = `<div class="grid g2" style="margin-bottom:16px">
-    <div class="card"><h3>כניסה אחרונה של כל משתתף</h3><div class="kpi" style="margin-bottom:10px"><div><b>${activeWeek}/${ppl.length}</b>נכנסו בשבוע האחרון</div><div><b>${never.length}</b>עוד לא נכנסו</div></div>
-      <details><summary class="small">פירוט</summary><table class="t small">${ppl.map((p) => `<tr><td>${esc(p.name)}</td><td class="muted">${last[p.email] ? fmt(last[p.email]) : 'עוד לא נכנס/ה'}</td></tr>`).join('')}</table></details></div>
+  const acts = Object.entries(ACTIONS).filter(([k]) => full || k !== 'login');
+  const loginCard = `<div class="card"><h3>כניסה אחרונה של כל משתתף</h3><div class="kpi" style="margin-bottom:10px"><div><b>${activeWeek}/${ppl.length}</b>נכנסו בשבוע האחרון</div><div><b>${never.length}</b>עוד לא נכנסו</div></div>
+      <details><summary class="small">פירוט</summary><table class="t small">${ppl.map((p) => `<tr><td>${esc(p.name)}</td><td class="muted">${last[p.email] ? fmt(last[p.email]) : 'עוד לא נכנס/ה'}</td></tr>`).join('')}</table></details></div>`;
+  box.innerHTML = `<div class="grid ${full ? 'g2' : ''}" style="margin-bottom:16px">
+    ${full ? loginCard : ''}
     <div class="card"><h3>סינון</h3>
       <select class="i" id="lwho" style="margin-bottom:8px"><option value="">כל המשתתפים</option>${ppl.map((p) => `<option value="${esc(p.email)}">${esc(p.name)}</option>`).join('')}</select>
-      <div class="two"><select class="i" id="lact"><option value="">כל הפעולות</option>${Object.entries(ACTIONS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>
+      <div class="two"><select class="i" id="lact"><option value="">כל הפעולות</option>${acts.map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>
       <input class="i" id="lq" placeholder="חיפוש בפירוט"></div></div></div>
-    <div class="card"><div class="row spread" style="margin-bottom:6px"><span class="muted small" id="logcount"></span><span class="muted small">כניסה נרשמת פעם אחת בכל פתיחה של האתר</span></div>
+    <div class="card"><div class="row spread" style="margin-bottom:6px"><span class="muted small" id="logcount"></span><span class="muted small">${full ? 'כניסה נרשמת פעם אחת בכל פתיחה של האתר · 🔒 = רק מנהלים רואים' : ''}</span></div>
     <table class="t"><thead><tr><th>מתי</th><th>מי</th><th>פעולה</th><th>פירוט</th></tr></thead><tbody id="logrows"></tbody></table></div>`;
   const w = box.querySelector('#lwho'), a = box.querySelector('#lact'), q = box.querySelector('#lq');
   w.value = f.who; a.value = f.act; q.value = f.q;
@@ -575,11 +621,11 @@ function personModal(p) {
       await api.setDoc('people', id, rec);
       if (p && p.id !== id) await api.deleteDoc('people', p.id);
       const changes = p ? ['name', 'phone', 'email', 'access', 'admin', 'role'].filter((f) => p[f] !== rec[f]).map((f) => ({ name: 'שם', phone: 'טלפון', email: 'מייל', access: 'גישה', admin: 'ניהול', role: 'תפקיד' }[f])) : [];
-      logAct('admin', p ? `עדכון פרטי ${rec.name}${changes.length ? ' (' + changes.join(', ') + ')' : ''}${p.access && !rec.access ? ' · הגישה נחסמה' : ''}` : `הוספת ${rec.name} לרשימה${rec.access ? ' עם גישה' : ''}`);
+      logAct('admin', p ? `עדכון פרטי ${rec.name}${changes.length ? ' (' + changes.join(', ') + ')' : ''}${p.access && !rec.access ? ' · הגישה נחסמה' : ''}` : `הוספת ${rec.name} לרשימה${rec.access ? ' עם גישה' : ''}`, { private: true });
       await reload(); close(); route(); toast('נשמר');
     };
     const del = m.querySelector('#pdel');
-    if (del) del.onclick = async () => { if (!confirm(`למחוק את ${d.name}? הגישה שלו/ה תיחסם.`)) return; await api.deleteDoc('people', p.id); logAct('admin', `הסרת ${d.name} מהרשימה`); await reload(); close(); route(); };
+    if (del) del.onclick = async () => { if (!confirm(`למחוק את ${d.name}? הגישה שלו/ה תיחסם.`)) return; await api.deleteDoc('people', p.id); logAct('admin', `הסרת ${d.name} מהרשימה`, { private: true }); await reload(); close(); route(); };
   });
 }
 function slotModal(s) {

@@ -50,6 +50,8 @@ export function createDemoApi(seed) {
     async cancel(slotId, email) { delete find('slots', slotId).signups[email]; },
     async log(e) { logs.unshift({ id: 'g' + logs.length, ...e }); },
     async listLog() { return later([...logs]); },
+    async listPublicLog() { return later(logs.filter((l) => l.pub === true)); },
+    async markLogPub(pairs) { pairs.forEach(([id, pub]) => { const l = logs.find((x) => x.id === id); if (l) l.pub = pub; }); },
     async setDoc(n, id, d) { data[n] = data[n].filter((x) => x.id !== id).concat([{ id, ...d }]); },
     async deleteDoc(n, id) { data[n] = data[n].filter((x) => x.id !== id); },
     async batchSet(n, rows) { for (const [id, d] of rows) await this.setDoc(n, id, d); },

@@ -89,6 +89,18 @@ export function createFirebaseApi(config) {
       const q = F.query(col('log'), F.orderBy('at', 'desc'), F.limit(n));
       return (await F.getDocs(q)).docs.map((d) => ({ id: d.id, ...d.data() }));
     },
+    // מה שכל המשתתפים רואים: רק רשומות שמסומנות pub (בלי כניסות). ממוין כאן כדי לא להצריך אינדקס.
+    async listPublicLog() {
+      const q = F.query(col('log'), F.where('pub', '==', true));
+      return (await F.getDocs(q)).docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => b.at - a.at);
+    },
+    async markLogPub(pairs) {
+      for (let i = 0; i < pairs.length; i += 400) {
+        const b = F.writeBatch(db);
+        pairs.slice(i, i + 400).forEach(([id, pub]) => b.update(ref('log', id), { pub }));
+        await b.commit();
+      }
+    },
     setDoc: (n, id, data) => F.setDoc(ref(n, id), data),
     deleteDoc: (n, id) => F.deleteDoc(ref(n, id)),
     async batchSet(n, rows) {
