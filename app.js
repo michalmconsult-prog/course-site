@@ -255,6 +255,7 @@ function pageLesson(id) {
     <h1 style="margin-top:10px">${esc(l.topics[0] || '')}</h1>
     ${l.topics.length > 1 ? `<ul>${l.topics.slice(1).map((t) => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}
     <div class="small on-head" style="margin-top:8px;opacity:.85">${esc(l.facilitator || '')}</div>
+    ${S.admin ? `<button class="btn sm" data-act="editlesson" data-id="${l.id}" style="margin-top:10px">✏️ עריכת פרטי השיעור</button>` : ''}
     <div class="pager">${prev ? `<a href="#/lesson/${prev.id}">→ שיעור ${prev.num}</a>` : '<span></span>'}${next ? `<a href="#/lesson/${next.id}">שיעור ${next.num} ←</a>` : ''}</div>
   </div>
   <div class="grid g2" style="margin-top:16px">
@@ -426,6 +427,8 @@ function pageAdmin(tab) {
     const status = OFFICIAL_FILES.map((f) => ({ f, it: S.data.items.find((i) => i.id === f.key) }));
     const done = status.filter((x) => x.it?.storagePath).length;
     body = `<div class="stack">
+    <div class="card"><h2>גיבוי נתונים</h2><p class="small muted">מוריד למחשב קובץ אחד עם כל נתוני האתר: השיעורים, כל החומרים ובאיזה שיעור כל אחד נמצא, השיבוצים וההרשמות, והמשתתפים. הקבצים עצמם (PDF, סיכומים, הקלטות) לא נכללים – הם נשארים באחסון של האתר. הכפתור רק קורא נתונים ולא משנה דבר.</p>
+      <button class="btn lime" data-act="backup">הורדת גיבוי מלא</button></div>
     <div class="card"><h2>שלב 1: נתוני פתיחה</h2><p class="small muted">הקובץ course-seed.json (שנשלח בנפרד, ולא עולה ל-GitHub) טוען את השיעורים, רשימת המשתתפים (גם כרשימת גישה), השיבוצים הקיימים והטקסט של המאמרים לחיפוש. אפשר להריץ שוב בבטחה: שיבוצים, אנשים וחומרים שכבר קיימים לא נדרסים.</p>
       <button class="btn primary" data-act="seed">בחירת הקובץ course-seed.json וטעינה</button><input type="file" id="seedfile" accept=".json" class="hidden"><div class="log hidden" id="seedlog" style="margin-top:10px"></div></div>
     <div class="card"><h2>שלב 2: הקבצים הרשמיים (${done}/${OFFICIAL_FILES.length})</h2>
@@ -651,10 +654,12 @@ function lessonModal(l) {
   modal(`<h2>${l ? 'עריכת' : 'הוספת'} מפגש</h2>
     <div class="two"><label class="f"><span>מספר מפגש</span><input class="i" type="number" name="num" value="${d.num || ''}"></label>
     <label class="f"><span>תאריך</span><input class="i" type="date" name="date" value="${d.date}"></label></div>
-    <label class="f"><span>נושאים (שורה לכל נושא)</span><textarea class="i" name="topics" style="min-height:110px">${esc(d.topics.join('\n'))}</textarea></label>
-    <label class="f"><span>הערות (שורה לכל הערה)</span><textarea class="i" name="notes" style="min-height:60px">${esc((d.notes || []).join('\n'))}</textarea></label>
+    <label class="f"><span>כותרת ראשית</span><input class="i" name="title" value="${esc(d.topics[0] || '')}"></label>
+    <label class="f"><span>נקודות מתחת לכותרת (שורה לכל נקודה)</span><textarea class="i" name="points" style="min-height:100px">${esc(d.topics.slice(1).join('\n'))}</textarea></label>
+    <label class="f"><span>בועות הערה (שורה לכל בועה, למשל "יום שישי · 6 שעות" או "חנוכה")</span><textarea class="i" name="notes" style="min-height:60px">${esc((d.notes || []).join('\n'))}</textarea></label>
+    <p class="small muted" style="margin:-4px 0 8px">הבועות "שיעור N", התאריך ו"זום" נוצרות אוטומטית מהשדות של המספר, התאריך ואופן המפגש.</p>
     <label class="f"><span>מנחה</span><input class="i" name="facilitator" value="${esc(d.facilitator || '')}"></label>
-    <label class="row small"><input type="checkbox" name="online" ${d.online ? 'checked' : ''}> מפגש בזום</label>
+    <label class="f"><span>אופן המפגש</span><select class="i" name="mode"><option value="f2f" ${d.online ? '' : 'selected'}>פרונטלי (פנים אל פנים)</option><option value="zoom" ${d.online ? 'selected' : ''}>זום</option></select></label>
     <label class="row small" style="margin-top:6px"><input type="checkbox" name="noMeeting" ${d.noMeeting ? 'checked' : ''}> אין מפגש בתאריך הזה</label>
     <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn" data-close>ביטול</button><button class="btn primary" id="lsave">שמירה</button></div>`,
   (m, close) => {
@@ -662,8 +667,8 @@ function lessonModal(l) {
     m.querySelector('#lsave').onclick = async () => {
       const lines = (n) => F(n).value.split('\n').map((x) => x.trim()).filter(Boolean);
       const noMeeting = F('noMeeting').checked, num = +F('num').value || null;
-      const rec = { ...(l ? (({ id, ...r }) => r)(l) : {}), num: noMeeting ? null : num, date: F('date').value, topics: lines('topics'), notes: lines('notes'), facilitator: F('facilitator').value.trim(), online: F('online').checked, noMeeting, readings: d.readings || [] };
-      if (!rec.date || !rec.topics.length) return toast('חסר תאריך או נושא');
+      const rec = { ...(l ? (({ id, ...r }) => r)(l) : {}), num: noMeeting ? null : num, date: F('date').value, topics: [F('title').value.trim(), ...lines('points')].filter(Boolean), notes: lines('notes'), facilitator: F('facilitator').value.trim(), online: F('mode').value === 'zoom', noMeeting, readings: d.readings || [] };
+      if (!rec.date || !F('title').value.trim()) return toast('חסר תאריך או כותרת');
       const id = l?.id || (noMeeting ? 'X' + rec.date : 'L' + String(num).padStart(2, '0'));
       await api.setDoc('lessons', id, rec);
       logAct('admin', `${l ? 'עריכת' : 'הוספת'} ${rec.noMeeting ? 'תאריך ללא מפגש' : 'שיעור ' + (rec.num || '')} (${fmtDate(rec.date, false)})`);
@@ -716,6 +721,20 @@ document.addEventListener('click', async (e) => {
       copy(list.join(', '), `${list.length} כתובות מייל הועתקו`);
     } else if (act === 'editperson') personModal(S.data.people.find((p) => p.id === id));
     else if (act === 'editlesson') lessonModal(id && lessonById(id));
+    else if (act === 'backup') {
+      const cur = await api.loadAll();
+      const at = new Date();
+      const data = {};
+      for (const n of ['lessons', 'items', 'slots', 'people']) data[n] = cur[n];
+      const b = { type: 'course-backup', at: at.toISOString(), counts: Object.fromEntries(Object.entries(data).map(([k, v]) => [k, v.length])), data };
+      const p = (x) => String(x).padStart(2, '0');
+      const name = `course-backup-${at.getFullYear()}-${p(at.getMonth() + 1)}-${p(at.getDate())}-${p(at.getHours())}${p(at.getMinutes())}.json`;
+      const url = URL.createObjectURL(new Blob([JSON.stringify(b, null, 1)], { type: 'application/json' }));
+      const link = Object.assign(document.createElement('a'), { href: url, download: name });
+      document.body.appendChild(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+      logAct('admin', 'הורדת גיבוי נתונים');
+      toast(`הגיבוי ירד: ${b.counts.lessons} שיעורים, ${b.counts.items} חומרים, ${b.counts.slots} שיבוצים, ${b.counts.people} אנשים`);
+    }
     else if (act === 'seed') {
       const inp = document.getElementById('seedfile');
       inp.onchange = async () => {
