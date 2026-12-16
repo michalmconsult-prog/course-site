@@ -230,7 +230,8 @@ function readingsHtml(l, compact = false) {
       <div class="row" style="gap:5px;margin-top:4px">${it.status ? `<span class="chip ${it.status === 'חובה' ? 'req' : 'opt'}">${esc(it.status)}</span>` : ''}
       ${derived.map((d) => `<span class="chip t-${d.type}">${TYPES[d.type]}</span>`).join('')}</div></div>
       <div class="item-actions">${it.storagePath ? `<button class="btn sm" data-act="open" data-id="${it.id}">פתיחה</button>` : '<span class="pending">הקובץ טרם הועלה</span>'}
-      ${compact ? '' : `<button class="btn sm ghost" data-act="upload" data-lesson="${l.id}" data-article="${k}">+ תקציר / פודקאסט</button>`}</div></div>`;
+      ${compact ? '' : `<button class="btn sm ghost" data-act="upload" data-lesson="${l.id}" data-article="${k}">+ תקציר / פודקאסט</button>`}
+      ${!compact && S.admin ? `<button class="btn sm ghost" data-act="movereading" data-lesson="${l.id}" data-article="${k}">↔ העברה לשיעור אחר</button>` : ''}</div></div>`;
   }).join('')}</div>`;
 }
 function pageLesson(id) {
@@ -649,6 +650,37 @@ function slotModal(s) {
     m.querySelector('#sdel').onclick = async () => { if (!confirm('למחוק את השיבוץ?')) return; await api.deleteDoc('slots', s.id); logAct('admin', `מחיקת שיבוץ ${s.label} ${where(s.lessonId)}`); await reload(); close(); route(); };
   });
 }
+// העברת פריט קריאה משיעור לשיעור (מנהלים בלבד)
+function moveReadingModal(fromId, key) {
+  const from = lessonById(fromId), it = S.data.items.find((i) => i.id === key);
+  const derived = S.data.items.filter((i) => i.articleKey === key && !i.official && i.lessonId === fromId);
+  const opts = realLessons().filter((l) => l.id !== fromId).map((l) => `<option value="${l.id}">שיעור ${l.num} · ${fmtDate(l.date, false)} · ${esc(l.topics[0] || '')}</option>`).join('');
+  modal(`<h2>העברת קריאה לשיעור אחר</h2>
+    <p><b>${esc(it?.title || key)}</b><br><span class="small muted">כרגע בשיעור ${from.num} (${fmtDate(from.date, false)})</span></p>
+    <label class="f"><span>להעביר אל</span><select class="i" name="to">${opts}<option value="course">חומרי קורס כלליים (בלי שיעור)</option></select></label>
+    ${derived.length ? `<label class="row small"><input type="checkbox" name="withDerived" checked> להעביר איתו גם ${derived.length === 1 ? 'חומר אחד (תקציר / פודקאסט / ניתוח) שהועלה' : derived.length + ' חומרים (תקצירים / פודקאסטים / ניתוחים) שהועלו'} על המאמר הזה בשיעור ${from.num}</label>` : ''}
+    <p class="small muted">שום דבר לא נמחק: המאמר וכל מה שהועלה עליו רק מוצגים תחת השיעור החדש.</p>
+    <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn" data-close>ביטול</button><button class="btn primary" id="mvsave">העברה</button></div>`,
+  (m, close) => {
+    m.querySelector('#mvsave').onclick = async (ev) => {
+      ev.target.disabled = true;
+      const to = m.querySelector('[name=to]').value;
+      const withDerived = !!m.querySelector('[name=withDerived]')?.checked;
+      const strip = ({ id, ...r }) => r;
+      try {
+        if (to !== 'course') {
+          const dest = lessonById(to);
+          await api.setDoc('lessons', to, { ...strip(dest), readings: [...new Set([...(dest.readings || []), key])] });
+        }
+        await api.setDoc('lessons', fromId, { ...strip(from), readings: (from.readings || []).filter((k) => k !== key) });
+        if (it) await api.updateItem(key, { lessonId: to });
+        if (withDerived) for (const d of derived) await api.updateItem(d.id, { lessonId: to });
+        logAct('admin', `העברת הקריאה "${it?.title || key}" משיעור ${from.num} אל ${lessonLabel(to)}`, { lessonId: to });
+        await reload(); close(); location.hash = '#/lesson/' + to; route(); toast('הקריאה הועברה');
+      } catch (err) { ev.target.disabled = false; toast('שגיאה: ' + (err.code === 'permission-denied' ? 'אין הרשאה' : err.message)); }
+    };
+  });
+}
 function lessonModal(l) {
   const d = l || { num: (realLessons().at(-1)?.num || 0) + 1, date: todayIso(), topics: [], notes: [], facilitator: 'ד"ר אלעד קלעי', readings: [], online: false, noMeeting: false };
   modal(`<h2>${l ? 'עריכת' : 'הוספת'} מפגש</h2>
@@ -721,6 +753,7 @@ document.addEventListener('click', async (e) => {
       copy(list.join(', '), `${list.length} כתובות מייל הועתקו`);
     } else if (act === 'editperson') personModal(S.data.people.find((p) => p.id === id));
     else if (act === 'editlesson') lessonModal(id && lessonById(id));
+    else if (act === 'movereading') moveReadingModal(el.dataset.lesson, el.dataset.article);
     else if (act === 'backup') {
       const cur = await api.loadAll();
       const at = new Date();
