@@ -47,6 +47,12 @@ export function createDemoApi(seed) {
       if ((s.fixed || []).length + Object.keys(s.signups).length >= s.capacity) throw new Error('full');
       s.signups[email] = name;
     },
+    async changeSlots(ids, fn) {
+      const docs = {};
+      for (const id of ids) { const s = find('slots', id); docs[id] = { fixed: [...(s.fixed || [])], signups: { ...(s.signups || {}) }, capacity: s.capacity }; }
+      fn(docs);
+      for (const id of ids) Object.assign(find('slots', id), { fixed: docs[id].fixed, signups: docs[id].signups });
+    },
     async cancel(slotId, email) { delete find('slots', slotId).signups[email]; },
     async log(e) { logs.unshift({ id: 'g' + logs.length, ...e }); },
     async listLog() { return later([...logs]); },

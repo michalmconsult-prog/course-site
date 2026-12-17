@@ -183,7 +183,7 @@ function pageHome() {
     </div>
     <div class="stack">
       <div class="card" id="homefeed"><div class="row spread"><h2 style="margin:0">מה חדש</h2><a class="small" href="#/activity">לכל הפעילות</a></div><div class="empty">טוען…</div></div>
-      <div class="card"><h2>השיבוצים שלי</h2>${mine.length ? mine.map(({ s, l }) => `<div class="slot"><div><b>${esc(s.label)}</b><div class="small muted">שיעור ${l.num} · ${fmtDate(l.date)}</div></div><a class="btn sm" href="#/lesson/${l.id}">לשיעור</a></div>`).join('') : '<div class="empty">אין שיבוצים על שמך עדיין.</div>'}
+      <div class="card"><h2>השיבוצים שלי</h2>${mine.length ? mine.map(({ s, l }) => `<div class="slot"><div><b>${esc(s.label)}</b><div class="small muted">שיעור ${l.num} · ${fmtDate(l.date)}</div></div><div class="item-actions">${isPast(l) ? '' : `<button class="btn sm ghost" data-act="myslot" data-slot="${s.id}">שינוי / ויתור</button>`}<a class="btn sm" href="#/lesson/${l.id}">לשיעור</a></div></div>`).join('') : '<div class="empty">אין שיבוצים על שמך עדיין.</div>'}
         <div class="row" style="margin-top:10px"><a class="btn sm" href="#/signups/individual">להרשמה להנחיה אישית</a><a class="btn sm" href="#/signups/refreshments">כיבוד ותיעוד</a></div></div>
       <div class="card"><h2>הקורס במספרים</h2><div class="kpi">
         <div><b>${realLessons().filter(isPast).length}/${realLessons().length}</b>שיעורים</div>
@@ -266,7 +266,8 @@ function pageLesson(id) {
         ${types.length > 1 ? `<div class="filters" style="margin-top:12px"><button class="${f === 'all' ? 'on' : ''}" data-act="lfilter" data-v="all">הכול</button>${types.map((t) => `<button class="${f === t ? 'on' : ''}" data-act="lfilter" data-v="${t}">${TYPES[t]}</button>`).join('')}</div>` : ''}
         <div class="items" style="margin-top:12px">${shown.map((i) => itemHtml(i)).join('') || '<div class="empty">עוד לא הועלו חומרים לשיעור הזה.</div>'}</div></div>
     </div>
-    <div class="stack"><div class="card"><h2>שיבוצים בשיעור</h2>${slots.map((s) => slotHtml(s, l)).join('') || '<div class="empty">אין שיבוצים בשיעור הזה.</div>'}</div></div>
+    <div class="stack"><div class="card"><div class="row spread"><h2 style="margin:0">שיבוצים בשיעור</h2>${S.admin ? `<div class="row" style="gap:6px">${['documentation', 'refreshments'].filter((k) => !slots.some((s) => s.kind === k)).map((k) => `<button class="btn lime sm" data-act="addslot" data-lesson="${id}" data-kind="${k}">+ ${KINDS[k]}</button>`).join('')}</div>` : ''}</div>
+      <div style="margin-top:8px">${slots.map((s) => slotHtml(s, l)).join('') || '<div class="empty">אין שיבוצים בשיעור הזה.</div>'}</div></div></div>
   </div>`;
 }
 
@@ -311,7 +312,7 @@ function slotHtml(s, l, withLesson = false) {
     <b>${esc(s.label)}</b>${withLesson && l ? ` <span class="small muted">· שיעור ${l.num}, ${fmtDate(l.date)}</span>` : ''}
     <div class="who" style="margin-top:4px">${names.map((x) => `<span class="name ${x.mine ? 'mine' : ''}">${esc(x.n)}</span>`).join('')}${'<span class="free">מקום פנוי</span>'.repeat(free)}</div></div>
     <div class="item-actions">
-      ${mineSignup ? `<button class="btn sm" data-act="cancel" data-slot="${s.id}">ביטול הרשמה</button>` : free && !past && !isMine(s) ? `<button class="btn sm primary" data-act="signup" data-slot="${s.id}">הרשמה</button>` : ''}
+      ${isMine(s) && !past ? `<button class="btn sm" data-act="myslot" data-slot="${s.id}">שינוי / ויתור</button>` : free && !past && !isMine(s) ? `<button class="btn sm primary" data-act="signup" data-slot="${s.id}">הרשמה</button>` : ''}
       ${S.admin ? `<button class="btn sm ghost" data-act="editslot" data-slot="${s.id}">עריכה</button>` : ''}
     </div></div>`;
 }
@@ -650,6 +651,89 @@ function slotModal(s) {
     m.querySelector('#sdel').onclick = async () => { if (!confirm('למחוק את השיבוץ?')) return; await api.deleteDoc('slots', s.id); logAct('admin', `מחיקת שיבוץ ${s.label} ${where(s.lessonId)}`); await reload(); close(); route(); };
   });
 }
+// שינוי שיבוץ אישי: העברה למקום פנוי, החלפה עם משתתפת אחרת, או ויתור
+const slotWhere = (s) => { const l = lessonById(s.lessonId); return l ? `שיעור ${l.num} · ${fmtDate(l.date, false)}` : ''; };
+function dropMe(d) { d.fixed = d.fixed.filter((n) => n !== myName()); delete d.signups[me()]; }
+function addMe(d) { if (d.fixed.length + Object.keys(d.signups).length >= d.capacity) throw new Error('full'); d.signups[me()] = myName(); }
+function mySlotModal(s) {
+  const open = S.data.slots.filter((o) => o.kind === s.kind && o.id !== s.id && !isMine(o)).map((o) => ({ o, l: lessonById(o.lessonId) }))
+    .filter(({ l }) => l && !isPast(l)).sort((a, b) => a.l.date.localeCompare(b.l.date) || (a.o.order || 0) - (b.o.order || 0));
+  const freeOpts = open.filter(({ o }) => slotNames(o).length < o.capacity);
+  const people = S.data.people || [];
+  const swapOpts = [];
+  for (const { o } of open) {
+    for (const n of o.fixed || []) { const p = people.find((x) => x.name === n && x.email); if (p) swapOpts.push({ o, email: p.email, name: n, from: 'fixed' }); }
+    for (const [e, n] of Object.entries(o.signups || {})) swapOpts.push({ o, email: e, name: n, from: 'signup' });
+  }
+  const optLabel = (o) => `${slotWhere(o)}${o.label !== KINDS[o.kind] ? ' · ' + o.label : ''}`;
+  modal(`<h2>שינוי השיבוץ שלי</h2><p><b>${esc(s.label)}</b> <span class="small muted">· ${esc(slotWhere(s))}</span></p>
+    <div class="card" style="padding:12px;margin-bottom:10px"><b>החלפה עם משתתפת אחרת</b>
+      ${swapOpts.length ? `<select class="i" name="swap" style="margin-top:6px">${swapOpts.map((x, i) => `<option value="${i}">${esc(x.name)} · ${esc(optLabel(x.o))}</option>`).join('')}</select>
+      <p class="small muted" style="margin:6px 0">את עוברת לשיבוץ שלה, והיא עוברת לשיבוץ שלך. כדאי לתאם איתה קודם – ההחלפה מופיעה ביומן הפעילות.</p>
+      <button class="btn primary sm" id="doswap">החלפה</button>` : '<div class="small muted" style="margin-top:6px">אין משתתפות אחרות משובצות לסוג הזה בשיעורים הבאים.</div>'}</div>
+    <div class="card" style="padding:12px;margin-bottom:10px"><b>העברה למקום פנוי בשיעור אחר</b>
+      ${freeOpts.length ? `<select class="i" name="move" style="margin-top:6px">${freeOpts.map(({ o }) => `<option value="${o.id}">${esc(optLabel(o))}</option>`).join('')}</select>
+      <button class="btn primary sm" id="domove" style="margin-top:8px">העברה</button>` : '<div class="small muted" style="margin-top:6px">אין כרגע מקומות פנויים מהסוג הזה בשיעורים הבאים.</div>'}</div>
+    <div class="row spread"><button class="btn danger sm" id="dodrop">ויתור על השיבוץ</button><button class="btn" data-close>סגירה</button></div>`,
+  (m, close) => {
+    const run = async (btn, ids, fn, log, msg) => {
+      btn.disabled = true;
+      try { await api.changeSlots(ids, fn); log(); await reload(); close(); route(); toast(msg); }
+      catch (err) { btn.disabled = false; await reload(); route(); toast(err.message === 'full' ? 'המקום כבר נתפס' : err.message === 'gone' ? 'השיבוץ השתנה בינתיים, נסי שוב' : 'שגיאה: ' + (err.code === 'permission-denied' ? 'אין הרשאה (צריך לעדכן את כללי Firestore)' : err.message)); }
+    };
+    m.querySelector('#doswap')?.addEventListener('click', (ev) => {
+      const x = swapOpts[+m.querySelector('[name=swap]').value];
+      if (!confirm(`להחליף עם ${x.name}?\nאת תעברי ל${slotWhere(x.o)}, והיא תעבור ל${slotWhere(s)}.`)) return;
+      run(ev.target, [s.id, x.o.id], (d) => {
+        const mine = d[s.id], other = d[x.o.id];
+        const there = x.from === 'fixed' ? other.fixed.includes(x.name) : !!other.signups[x.email];
+        if (!there) throw new Error('gone');
+        dropMe(mine); mine.signups[x.email] = x.name;
+        if (x.from === 'fixed') other.fixed = other.fixed.filter((n) => n !== x.name); else delete other.signups[x.email];
+        other.signups[me()] = myName();
+      }, () => logAct('signup', `החלפת ${s.label}: ${myName()} עברה ל${slotWhere(x.o)} ו${x.name} עברה ל${slotWhere(s)}`, { lessonId: x.o.lessonId }), 'ההחלפה בוצעה ✓');
+    });
+    m.querySelector('#domove')?.addEventListener('click', (ev) => {
+      const to = S.data.slots.find((o) => o.id === m.querySelector('[name=move]').value);
+      run(ev.target, [s.id, to.id], (d) => { dropMe(d[s.id]); addMe(d[to.id]); },
+        () => logAct('signup', `העברת ${s.label} מ${slotWhere(s)} אל ${slotWhere(to)}`, { lessonId: to.lessonId }), 'השיבוץ הועבר ✓');
+    });
+    m.querySelector('#dodrop').addEventListener('click', (ev) => {
+      if (!confirm('לוותר על השיבוץ? המקום יתפנה ומשתתפת אחרת תוכל להירשם אליו.')) return;
+      run(ev.target, [s.id], (d) => dropMe(d[s.id]), () => logAct('cancel', `ויתור על ${s.label} ${where(s.lessonId)}`, { lessonId: s.lessonId }), 'ויתרת על השיבוץ');
+    });
+  });
+}
+// הוספת שיבוץ לשיעור (מנהלים בלבד)
+function addSlotModal(lid, kind0) {
+  const l = lessonById(lid);
+  const caps = { co: 2, individual: 1, documentation: 1, refreshments: 2 };
+  const nextOrder = (kind) => Math.max(0, ...S.data.slots.filter((s) => s.kind === kind).map((s) => s.order || 0)) + 1;
+  const defLabel = (kind) => (kind === 'co' || kind === 'individual' ? `${KINDS[kind]} ${nextOrder(kind)}` : KINDS[kind]);
+  modal(`<h2>הוספת שיבוץ ${KINDS[kind0]}</h2><p class="small muted">${esc(lessonLabel(lid))}</p>
+    <input type="hidden" name="kind" value="${kind0}"><input type="hidden" name="label" value="${esc(defLabel(kind0))}">
+    <label class="f"><span>מספר מקומות</span><input class="i" type="number" min="1" name="cap" value="${caps[kind0]}"></label>
+    <label class="f"><span>שמות קבועים (שורה לכל שם · אפשר להשאיר ריק כדי שהמשתתפים יירשמו בעצמם)</span><textarea class="i" name="fixed" style="min-height:70px"></textarea></label>
+    <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn" data-close>ביטול</button><button class="btn primary" id="asave">הוספה</button></div>`,
+  (m, close) => {
+    const F = (n) => m.querySelector(`[name="${n}"]`);
+    m.querySelector('#asave').onclick = async (ev) => {
+      const kind = F('kind').value, label = F('label').value.trim() || defLabel(kind);
+      const fixed = F('fixed').value.split('\n').map((x) => x.trim()).filter(Boolean);
+      const order = kind === 'co' || kind === 'individual' ? (+(label.match(/(\d+)\s*$/) || [])[1] || nextOrder(kind)) : null;
+      let sid = `${lid}-${kind}${order ? '-' + order : ''}`;
+      for (let n = 2; S.data.slots.some((s) => s.id === sid); n++) sid = `${lid}-${kind}${order ? '-' + order : ''}-${n}`;
+      const rec = { kind, lesson: l?.num || null, lessonId: lid, label, capacity: Math.max(1, +F('cap').value || 1, fixed.length), fixed, signups: {} };
+      if (order) rec.order = order;
+      ev.target.disabled = true;
+      try {
+        await api.setDoc('slots', sid, rec);
+        logAct('admin', `הוספת שיבוץ ${label} ${where(lid)}`);
+        await reload(); close(); route(); toast('השיבוץ נוסף');
+      } catch (err) { ev.target.disabled = false; toast('שגיאה: ' + (err.code === 'permission-denied' ? 'אין הרשאה' : err.message)); }
+    };
+  });
+}
 // העברת פריט קריאה משיעור לשיעור (מנהלים בלבד)
 function moveReadingModal(fromId, key) {
   const from = lessonById(fromId), it = S.data.items.find((i) => i.id === key);
@@ -753,6 +837,8 @@ document.addEventListener('click', async (e) => {
       copy(list.join(', '), `${list.length} כתובות מייל הועתקו`);
     } else if (act === 'editperson') personModal(S.data.people.find((p) => p.id === id));
     else if (act === 'editlesson') lessonModal(id && lessonById(id));
+    else if (act === 'myslot') mySlotModal(S.data.slots.find((s) => s.id === el.dataset.slot));
+    else if (act === 'addslot') addSlotModal(el.dataset.lesson, el.dataset.kind);
     else if (act === 'movereading') moveReadingModal(el.dataset.lesson, el.dataset.article);
     else if (act === 'backup') {
       const cur = await api.loadAll();

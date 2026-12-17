@@ -73,6 +73,18 @@ export function createFirebaseApi(config) {
         t.update(ref('slots', slotId), { signups });
       });
     },
+    // שינוי של כמה שיבוצים יחד (העברה / החלפה / ויתור). fn משנה fixed ו-signups בכל אחד מהם.
+    async changeSlots(ids, fn) {
+      await F.runTransaction(db, async (t) => {
+        const docs = {};
+        for (const id of ids) {
+          const d = (await t.get(ref('slots', id))).data();
+          docs[id] = { fixed: [...(d.fixed || [])], signups: { ...(d.signups || {}) }, capacity: d.capacity };
+        }
+        fn(docs);
+        for (const id of ids) t.update(ref('slots', id), { fixed: docs[id].fixed, signups: docs[id].signups });
+      });
+    },
     async cancel(slotId, email) {
       await F.runTransaction(db, async (t) => {
         const s = await t.get(ref('slots', slotId));
